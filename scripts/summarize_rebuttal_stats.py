@@ -11,6 +11,7 @@ from typing import Any
 BENCHES = ("rewardbench2", "rmbench", "judgebench")
 MAIN_METHODS = ("baseline", "skill_fair", "skill_operational")
 ABLATION_METHODS = ("fair_flat_prompt", "flat_prompt", "tool_only")
+RESOURCE_SUBSET_METHODS = ("subset_a", "subset_b")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -182,7 +183,11 @@ def fmt(value: Any) -> str:
     return str(value)
 
 
-def build_report(main_root: Path, ablation_root: Path | None) -> dict[str, Any]:
+def build_report(
+    main_root: Path,
+    ablation_root: Path | None,
+    resource_subset_root: Path | None,
+) -> dict[str, Any]:
     report: dict[str, Any] = {"main_root": str(main_root), "main": {}, "flips": {}}
     for method in MAIN_METHODS:
         report["main"][method] = {}
@@ -199,6 +204,13 @@ def build_report(main_root: Path, ablation_root: Path | None) -> dict[str, Any]:
             report["ablations"][method] = {}
             for bench in BENCHES:
                 report["ablations"][method][bench] = summarize_run(run_dir(ablation_root, method, bench), bench)
+    if resource_subset_root is not None:
+        report["resource_subset_root"] = str(resource_subset_root)
+        report["resource_subset_50"] = {}
+        for method in RESOURCE_SUBSET_METHODS:
+            report["resource_subset_50"][method] = {}
+            for bench in BENCHES:
+                report["resource_subset_50"][method][bench] = summarize_run(run_dir(resource_subset_root, method, bench), bench)
     return report
 
 
@@ -207,6 +219,8 @@ def markdown(report: dict[str, Any]) -> str:
     lines.append(f"Main root: `{report['main_root']}`")
     if report.get("ablation_root"):
         lines.append(f"Ablation root: `{report['ablation_root']}`")
+    if report.get("resource_subset_root"):
+        lines.append(f"Resource subset root: `{report['resource_subset_root']}`")
     lines.extend(["", "## Main Runs", "", "| Method | Bench | Metric acc | Rows | Latency | Trigger | Res views | Tool calls | Python | Steps |", "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for method, benches in report["main"].items():
         for bench, item in benches.items():
@@ -271,6 +285,40 @@ def markdown(report: dict[str, Any]) -> str:
                     )
                     + " |"
                 )
+    if report.get("resource_subset_50"):
+        lines.extend(
+            [
+                "",
+                "## 50% Resource Subset Ablation",
+                "",
+                "| Method | Bench | Metric acc | Delta vs full skill_fair | Rows | Trigger | Res views | Tool calls | Python calls | Latency |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        full = report.get("main", {}).get("skill_fair", {})
+        for method, benches in report["resource_subset_50"].items():
+            for bench, item in benches.items():
+                base_acc = (full.get(bench) or {}).get("metric_accuracy")
+                acc = item.get("metric_accuracy")
+                delta = acc - base_acc if acc is not None and base_acc is not None else None
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        [
+                            method,
+                            bench,
+                            fmt(acc),
+                            fmt(delta),
+                            fmt(item["completed"]),
+                            fmt(item["skill_trigger_rate"]),
+                            fmt(item["mean_resource_views"]),
+                            fmt(item["mean_tool_calls"]),
+                            fmt(item["mean_python_calls"]),
+                            fmt(item["mean_latency_sec"]),
+                        ]
+                    )
+                    + " |"
+                )
     lines.append("")
     return "\n".join(lines)
 
@@ -279,11 +327,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--main-root", required=True, help="e.g. outputs/paper_main/qwen35_27b")
     parser.add_argument("--ablation-root", help="e.g. outputs/ablations/qwen35_27b")
+    parser.add_argument("--resource-subset-root", help="e.g. outputs/resource_subset_50/qwen35_27b")
     parser.add_argument("--out-dir", default="rebuttal_stats")
     args = parser.parse_args()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    report = build_report(Path(args.main_root), Path(args.ablation_root) if args.ablation_root else None)
+    report = build_report(
+        Path(args.main_root),
+        Path(args.ablation_root) if args.ablation_root else None,
+        Path(args.resource_subset_root) if args.resource_subset_root else None,
+    )
     (out_dir / "rebuttal_stats.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (out_dir / "rebuttal_stats.md").write_text(markdown(report), encoding="utf-8")
     print(f"Wrote {out_dir / 'rebuttal_stats.md'}")
