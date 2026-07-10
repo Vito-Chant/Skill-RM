@@ -1,95 +1,62 @@
-# Rebuttal Analysis Helpers
+# Minimal Rebuttal Analysis
 
-This branch contains lightweight helper scripts for the Skill-RM rebuttal.
-It is intended to summarize existing experiment outputs without rerunning
-model inference or uploading raw benchmark/model-output traces.
+The rebuttal branch intentionally limits new inference to 12 Qwen3.5-27B jobs:
+`baseline`, full `skill_fair`, and two complementary 50% fair-resource subsets
+on RewardBench2, RM-Bench, and JudgeBench.
 
-For company-side Codex execution, start from
-`docs/codex_rebuttal_experiment_plan.md`. That document contains the handoff
-prompt, one-command experiment launcher, recovery commands, and the list of
-files to send back.
-
-## What To Run
-
-From the repository root, after existing main and ablation runs are available:
+Company-side Codex should follow
+`docs/codex_rebuttal_experiment_plan.md`. The complete workflow is:
 
 ```bash
-python scripts/summarize_rebuttal_stats.py \
-  --main-root outputs/paper_main/qwen35_27b \
-  --ablation-root outputs/ablations/qwen35_27b \
-  --out-dir outputs/rebuttal_stats/qwen35_27b
+export SKILLRM_BASE_URLS="ip1:port1,ip2:port2,..."
+bash scripts/run_minimal_rebuttal_experiments.sh qwen35_27b
 ```
 
-Expected generated files:
+The launcher downloads pinned public data when `SKILLRM_DATA_ROOT` is unset,
+checks chat/tool endpoints, runs the 12 jobs, and creates automatic statistics
+and 30 blinded trace-audit inputs under:
 
 ```text
-outputs/rebuttal_stats/qwen35_27b/rebuttal_stats.md
-outputs/rebuttal_stats/qwen35_27b/rebuttal_stats.json
+outputs/rebuttal_minimal/qwen35_27b
 ```
 
-For the reviewer-requested resource sensitivity check, run the two
-complementary 50% resource-subset ablations:
+The active company-side Codex session must then audit those 30 rows without
+opening `trace_audit_key.json`, validate the audit with
+`scripts/summarize_trace_model_audit.py`, and run
+`scripts/package_minimal_rebuttal_results.py`. The packaging command refuses to
+complete without the validated model-audit files and the bounded qualitative
+case note specified in the runbook.
 
-```bash
-bash scripts/run_resource_subset_ablation.sh \
-  qwen35_27b \
-  outputs/resource_subset_50/qwen35_27b
-```
+## Resource Subsets
 
-Then include the subset root in the rebuttal summary:
+The ablation unit is a complete `resources.yaml` manifest entry, never lines
+inside a resource file. With seed 0:
 
-```bash
-python scripts/summarize_rebuttal_stats.py \
-  --main-root outputs/paper_main/qwen35_27b \
-  --ablation-root outputs/ablations/qwen35_27b \
-  --resource-subset-root outputs/resource_subset_50/qwen35_27b \
-  --out-dir outputs/rebuttal_stats/qwen35_27b
-```
+- Subset A keeps `rubric.generic_pairwise` and `bias_control`.
+- Subset B keeps `principle.generic` and `aggregation.generic`.
 
-The run script first generates the two subset skill packages and configs:
+Both keep `SKILL.md`, `output_format`, `final_answer`, and
+`tool.python_sandbox`. Report both halves plus their mean/range; do not select
+only the better half.
 
-```text
-skills/reward_judge_fair_50pct_seed0_subset_a
-skills/reward_judge_fair_50pct_seed0_subset_b
-configs/rebuttal_resource_subset/*_skill_fair_50pct_seed0_subset_{a,b}.yaml
-```
+## Generated Evidence
 
-Subset A keeps `rubric.generic_pairwise` and `bias_control`. Subset B keeps
-the complementary `principle.generic` and `aggregation.generic`. Both keep
-`output_format` and `tool.python_sandbox` fixed so the ablation tests resource
-guidance rather than JSON parseability or tool availability.
+- main and subset benchmark metrics;
+- prompt/completion/total tokens across all nested LLM calls;
+- wall-clock, latency, calls, skill triggers, resources, tools, and agent steps;
+- baseline-to-Skill-RM improvements and regressions;
+- paired cluster bootstrap intervals over fixed benchmark outputs;
+- automatic trace provenance and runtime-verdict consistency checks;
+- 30 outcome-blinded traces, validated Codex model-audit results, and an aggregate
+  model-audit summary;
+- a static audit showing that the standard-input fair package has no
+  benchmark-specific, sample-reference, verifier, or external-pipeline entry.
 
-## Required Inputs
-
-The script only reads existing output files:
-
-```text
-outputs/paper_main/qwen35_27b/*/*/metrics.json
-outputs/paper_main/qwen35_27b/*/*/predictions.jsonl
-outputs/ablations/qwen35_27b/*/*/metrics.json
-outputs/ablations/qwen35_27b/*/*/predictions.jsonl
-outputs/resource_subset_50/qwen35_27b/*/*/metrics.json
-outputs/resource_subset_50/qwen35_27b/*/*/predictions.jsonl
-```
-
-If available, keep `traces.jsonl` locally for qualitative inspection, but do
-not commit raw outputs to a public fork.
-
-## What It Summarizes
-
-- main benchmark metrics for baseline, `skill_fair`, and `skill_operational`;
-- skill trigger rate;
-- average viewed resources, tool calls, Python calls, agent steps, and latency;
-- resource-family counts;
-- baseline-wrong to Skill-RM-correct flips and reverse regressions.
-- resource-subset accuracy, latency, trigger rate, resource views, and delta
-  against the full `skill_fair` run.
+The model audit is not a human evaluation, and the benchmark bootstrap is not
+an IF-RL multi-seed result.
 
 ## Safety
 
-Do not commit:
-
-- raw `outputs/` directories;
-- benchmark examples or model outputs;
-- internal endpoints, logs, or API keys;
-- OpenReview reviewer text or rebuttal drafts.
+Do not commit raw outputs, benchmark examples, model predictions, traces,
+internal endpoints, logs, credentials, reviewer text, or rebuttal drafts. Send
+the generated analysis archive only through an approved private channel.

@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+
+def metrics_for_stdout(metrics: dict[str, Any]) -> dict[str, Any]:
+    if os.environ.get("SKILLRM_REDACT_ENDPOINTS", "").strip().lower() not in {"1", "true", "yes"}:
+        return metrics
+    redacted = dict(metrics)
+    endpoints = redacted.get("endpoints")
+    if isinstance(endpoints, list):
+        redacted["endpoints"] = f"<redacted:{len(endpoints)}>"
+    elif endpoints:
+        redacted["endpoints"] = "<redacted>"
+    return redacted
 
 
 def print_progress(done: int, total: int, started_at: float) -> None:
@@ -110,6 +123,35 @@ def load_jsonl_map(
                 continue
             rows[str(row[key])] = row
     return rows
+
+
+def record_run_attempt(
+    output_dir: Path,
+    *,
+    started_at: float,
+    pending_at_start: int,
+    completed_this_run: int,
+) -> dict[str, Any]:
+    elapsed = max(0.0, time.time() - started_at)
+    path = Path(output_dir) / "run_attempts.jsonl"
+    append_jsonl(
+        path,
+        {
+            "started_at": datetime.fromtimestamp(started_at, timezone.utc).isoformat(),
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "elapsed_sec": elapsed,
+            "pending_at_start": int(pending_at_start),
+            "completed_this_run": int(completed_this_run),
+        },
+    )
+    attempts = read_jsonl(path, missing_ok=True, dict_only=True)
+    active_attempts = [item for item in attempts if int(item.get("pending_at_start") or 0) > 0]
+    return {
+        "wall_clock_sec": sum(float(item.get("elapsed_sec") or 0.0) for item in active_attempts),
+        "run_attempt_count": len(active_attempts),
+        "last_run_elapsed_sec": elapsed,
+        "last_run_completed": int(completed_this_run),
+    }
 
 
 def write_summary(

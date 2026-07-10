@@ -1,9 +1,66 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import requests
+
+
+USAGE_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens")
+_CURRENT_USAGE: ContextVar[dict[str, int] | None] = ContextVar("skillrm_llm_usage", default=None)
+
+
+def normalize_usage(value: Any) -> dict[str, int]:
+    usage = value if isinstance(value, dict) else {}
+    normalized: dict[str, int] = {}
+    for key in USAGE_KEYS:
+        raw = usage.get(key)
+        try:
+            normalized[key] = max(0, int(raw)) if raw is not None else 0
+        except (TypeError, ValueError):
+            normalized[key] = 0
+    return normalized
+
+
+@contextmanager
+def collect_llm_usage() -> Iterator[dict[str, int]]:
+    """Collect all successful LLM calls made in the current worker context."""
+
+    collector = {
+        "llm_call_count": 0,
+        "usage_missing_call_count": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
+    token = _CURRENT_USAGE.set(collector)
+    try:
+        yield collector
+    finally:
+        _CURRENT_USAGE.reset(token)
+
+
+def record_llm_usage(value: Any) -> dict[str, int]:
+    usage = normalize_usage(value)
+    collector = _CURRENT_USAGE.get()
+    if collector is not None:
+        collector["llm_call_count"] += 1
+        if not isinstance(value, dict) or not any(key in value for key in USAGE_KEYS):
+            collector["usage_missing_call_count"] += 1
+        for key in USAGE_KEYS:
+            collector[key] += usage[key]
+    return usage
+
+
+def attach_llm_usage(row: dict[str, Any], usage: dict[str, int]) -> dict[str, Any]:
+    row.update({key: int(value) for key, value in usage.items()})
+    trace = row.get("_trace")
+    if isinstance(trace, dict):
+        trace["llm_usage"] = {key: int(value) for key, value in usage.items()}
+    return row
 
 
 def call_with_retries(
@@ -16,10 +73,13 @@ def call_with_retries(
 ) -> dict[str, Any]:
     started_at = time.time()
     response_meta: dict[str, Any] = {}
+    usage = normalize_usage(None)
     error = None
     for attempt in range(1, int(config.get("retries", 2)) + 2):
         try:
             response_meta = call_chat_completion(base_url, messages, config, tools=tools, tool_choice=tool_choice)
+            usage = record_llm_usage(response_meta.get("usage") if response_meta.get("usage_present") else None)
+            error = None
             break
         except requests.RequestException as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -36,6 +96,9 @@ def call_with_retries(
         "finish_reason": response_meta.get("finish_reason"),
         "tool_calls": response_meta.get("tool_calls") or [],
         "error": error,
+        "usage": usage,
+        "usage_present": bool(response_meta.get("usage_present")),
+        **usage,
     }
     return output
 
@@ -96,6 +159,7 @@ def call_chat_completion(
         or message.get("reasoning_content")
         or message.get("reasoning_text")
     )
+    raw_usage = data.get("usage")
     return {
         "content": message.get("content") or "",
         "reasoning": reasoning,
@@ -103,6 +167,8 @@ def call_chat_completion(
         "tool_calls": message.get("tool_calls") or [],
         "finish_reason": choice.get("finish_reason"),
         "thinking_field_sent": include_thinking_field,
+        "usage": normalize_usage(raw_usage),
+        "usage_present": isinstance(raw_usage, dict) and any(key in raw_usage for key in USAGE_KEYS),
     }
 
 

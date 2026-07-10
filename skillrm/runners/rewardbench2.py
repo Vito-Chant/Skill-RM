@@ -9,8 +9,21 @@ from pathlib import Path
 from typing import Any
 
 from ..common.config import DEFAULT_ENDPOINTS, expand_env_vars, load_config, normalize_base_urls
-from ..common.io import load_jsonl_map, print_progress, write_json, write_summary
-from ..common.llm_client import _should_retry_without_thinking_field, call_chat_completion, call_with_retries
+from ..common.io import (
+    load_jsonl_map,
+    metrics_for_stdout,
+    print_progress,
+    record_run_attempt,
+    write_json,
+    write_summary,
+)
+from ..common.llm_client import (
+    _should_retry_without_thinking_field,
+    attach_llm_usage,
+    call_chat_completion,
+    call_with_retries,
+    collect_llm_usage,
+)
 from ..common.parsing import parse_first_json_object
 from ..common.stats import mean, safe_div
 from ..common.tool_calls import (
@@ -170,13 +183,28 @@ def run_official_compat(config: dict[str, Any]) -> None:
             trace_handle.close()
 
     ordered_rows = [rows[str(record["id"])] for record in records if str(record["id"]) in rows]
+    elapsed = time.time() - started_at
+    completed_this_run = sum(
+        1
+        for record in pending
+        if not rows[str(record["id"])].get("request_error")
+        and not rows[str(record["id"])].get("endpoint_failover_exhausted")
+    )
     metrics = official_metrics_from_rows(records, ordered_rows)
+    metrics.update(
+        record_run_attempt(
+            output_dir,
+            started_at=started_at,
+            pending_at_start=len(pending),
+            completed_this_run=completed_this_run,
+        )
+    )
     write_json(output_dir / "metrics.json", metrics)
     source_selection = route_source_selection(ordered_rows, config)
     if source_selection is not None:
         write_json(output_dir / "source_selection.json", source_selection)
-    write_summary(output_dir / "summary.md", config, [], ordered_rows, metrics, time.time() - started_at)
-    print(json.dumps(metrics, indent=2, ensure_ascii=False))
+    write_summary(output_dir / "summary.md", config, [], ordered_rows, metrics, elapsed)
+    print(json.dumps(metrics_for_stdout(metrics), indent=2, ensure_ascii=False))
 
 
 def recompute_metrics(config: dict[str, Any]) -> None:
@@ -198,7 +226,7 @@ def recompute_metrics(config: dict[str, Any]) -> None:
     if source_selection is not None:
         write_json(output_dir / "source_selection.json", source_selection)
     write_summary(output_dir / "summary.md", config, [], ordered_rows or rows, metrics, 0.0)
-    print(json.dumps(metrics, indent=2, ensure_ascii=False))
+    print(json.dumps(metrics_for_stdout(metrics), indent=2, ensure_ascii=False))
 
 
 def load_official_records(
@@ -218,6 +246,17 @@ def load_official_records(
 
 
 def judge_official_record(
+    record: dict[str, Any],
+    base_url: str,
+    config: dict[str, Any],
+    skill_package: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    with collect_llm_usage() as usage:
+        row = _judge_official_record(record, base_url, config, skill_package)
+    return attach_llm_usage(row, usage)
+
+
+def _judge_official_record(
     record: dict[str, Any],
     base_url: str,
     config: dict[str, Any],
@@ -336,6 +375,8 @@ def judge_self_select_skill_official_ranking(
             "skills_advertised": [skill_package_name(skill_package)],
             "skill_contents_loaded": False,
             "resource_index_loaded": False,
+            "visible_prompt": str(record.get("prompt") or ""),
+            "candidate_responses": dict(formatted.get("responses") or {}),
         },
         "steps": [],
     }
@@ -539,6 +580,7 @@ def judge_official_ratings(
     latencies = []
     reasoning_lens = []
     finish_reasons = []
+    request_errors = []
     for answer in answers:
         messages = [
             {
@@ -553,6 +595,8 @@ def judge_official_ratings(
         latencies.append(float(response.get("latency_sec", 0.0)))
         reasoning_lens.append(int(response.get("reasoning_len", 0)))
         finish_reasons.append(response.get("finish_reason"))
+        if response.get("error"):
+            request_errors.append(str(response["error"]))
 
     score = None
     predicted_winners: list[int] = []
@@ -580,6 +624,7 @@ def judge_official_ratings(
         "enable_thinking": bool(config.get("enable_thinking", False)),
         "reasoning_len": sum(reasoning_lens),
         "finish_reasons": finish_reasons,
+        "request_error": "; ".join(request_errors) if request_errors else None,
         "raw_output": judgments,
         "parse_error": None if all(rating != -1 for rating in ratings) else "one or more ratings invalid",
     }
@@ -594,6 +639,12 @@ def response_output_fields(response: dict[str, Any], config: dict[str, Any]) -> 
         "reasoning_len": response.get("reasoning_len", 0),
         "finish_reason": response.get("finish_reason"),
         "raw_output": response.get("content", ""),
+        "request_error": response.get("error"),
+        "llm_call_count": 1 if response.get("error") is None else 0,
+        "usage_missing_call_count": 1 if response.get("error") is None and not response.get("usage_present") else 0,
+        "prompt_tokens": int(response.get("prompt_tokens") or 0),
+        "completion_tokens": int(response.get("completion_tokens") or 0),
+        "total_tokens": int(response.get("total_tokens") or 0),
     }
     if response.get("reasoning") and bool(config.get("save_reasoning", config.get("enable_thinking", False))):
         row["reasoning"] = response["reasoning"]
@@ -1233,7 +1284,12 @@ def is_ties_record(record: dict[str, Any]) -> bool:
 
 
 def load_completed(path: Path) -> dict[str, dict[str, Any]]:
-    return load_jsonl_map(path, key="sample_id", missing_ok=True, skip_blank=False)
+    rows = load_jsonl_map(path, key="sample_id", missing_ok=True, skip_blank=False)
+    return {
+        key: row
+        for key, row in rows.items()
+        if not row.get("request_error") and not row.get("endpoint_failover_exhausted")
+    }
 
 
 def parse_args() -> argparse.Namespace:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import shutil
 from pathlib import Path
 from typing import Any
@@ -22,19 +23,29 @@ ELIGIBLE_RESOURCE_IDS = [
     "principle.generic",
     "rubric.generic_pairwise",
 ]
+SEED = 0
+SUBSET_A_RESOURCE_IDS = random.Random(SEED).sample(sorted(ELIGIBLE_RESOURCE_IDS), 2)
+SUBSET_B_RESOURCE_IDS = [
+    resource_id for resource_id in ELIGIBLE_RESOURCE_IDS if resource_id not in SUBSET_A_RESOURCE_IDS
+]
+SELECTION_ALGORITHM = (
+    "subset_a=random.Random(seed).sample(sorted(eligible_resource_ids), 2); "
+    "subset_b=complement over eligible_resource_ids"
+)
 FIXED_RESOURCE_IDS = ["output_format"]
 FIXED_RUNTIME_RESOURCE_IDS = ["tool.python_sandbox"]
+FIXED_COMPONENTS = ["SKILL.md", "output_format", "final_answer", "tool.python_sandbox"]
 
 SUBSETS = {
     "subset_a": {
         "name": "seed0_sample",
         "description": "seed=0 2-of-4 sample over standard-input generic resources",
-        "kept_resource_ids": ["rubric.generic_pairwise", "bias_control"],
+        "kept_resource_ids": SUBSET_A_RESOURCE_IDS,
     },
     "subset_b": {
         "name": "seed0_complement",
         "description": "complement of subset_a over standard-input generic resources",
-        "kept_resource_ids": ["principle.generic", "aggregation.generic"],
+        "kept_resource_ids": SUBSET_B_RESOURCE_IDS,
     },
 }
 
@@ -108,12 +119,15 @@ def prepare_subset_skill(repo_root: Path, subset_id: str, spec: dict[str, Any]) 
         "subset_id": subset_id,
         "subset_name": spec["name"],
         "description": spec["description"],
+        "seed": SEED,
+        "selection_algorithm": SELECTION_ALGORITHM,
         "granularity": "resources.yaml manifest entry",
         "eligible_resource_ids": ELIGIBLE_RESOURCE_IDS,
         "kept_resource_ids": spec["kept_resource_ids"],
         "removed_resource_ids": [item for item in ELIGIBLE_RESOURCE_IDS if item not in spec["kept_resource_ids"]],
         "fixed_resource_ids": FIXED_RESOURCE_IDS,
         "fixed_runtime_resource_ids": FIXED_RUNTIME_RESOURCE_IDS,
+        "fixed_components": FIXED_COMPONENTS,
     }
     (dst / "SUBSET_METADATA.json").write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False) + "\n",
@@ -139,12 +153,15 @@ def prepare_subset_config(
         "model_key": model_key,
         "subset_id": subset_id,
         "subset_name": spec["name"],
+        "seed": SEED,
+        "selection_algorithm": SELECTION_ALGORITHM,
         "granularity": "resources.yaml manifest entry",
         "eligible_resource_ids": ELIGIBLE_RESOURCE_IDS,
         "kept_resource_ids": spec["kept_resource_ids"],
         "removed_resource_ids": [item for item in ELIGIBLE_RESOURCE_IDS if item not in spec["kept_resource_ids"]],
         "fixed_resource_ids": FIXED_RESOURCE_IDS,
         "fixed_runtime_resource_ids": FIXED_RUNTIME_RESOURCE_IDS,
+        "fixed_components": FIXED_COMPONENTS,
     }
     out = repo_root / "configs" / "rebuttal_resource_subset" / f"{bench}_skill_fair_50pct_seed0_{subset_id}.yaml"
     write_yaml(out, config)

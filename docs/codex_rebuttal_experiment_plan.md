@@ -1,191 +1,236 @@
-# Rebuttal Experiment Plan for Codex
+# Minimal Rebuttal Experiment Plan for Codex
 
-This document is meant to be read by Codex on the company compute machine.
-The human coauthor should only provide the repository checkout, data path, and
-OpenAI-compatible model endpoints. Codex should then run, monitor, summarize,
-and report the rebuttal experiments.
+This is an execution runbook for a fresh Codex session on the company compute
+workspace. The human coauthor starts the Qwen3.5-27B vLLM servers and sends one
+message containing this document URL and the server endpoints. Codex is
+responsible for everything else: cloning, environment setup, data preparation,
+execution, recovery, analysis, packaging, and the final handoff instructions.
 
-## Human Handoff Prompt
+## Human Message
 
-Paste this to Codex from the repository root:
+The expected human message is intentionally short:
 
 ```text
-You are in the Skill-RM repository root on the company compute machine.
-Read docs/codex_rebuttal_experiment_plan.md and execute it.
-
-Experiment environment:
-- MODEL_KEY: qwen35_27b
-- SKILLRM_DATA_ROOT: <absolute path to OpenRS-compatible data root>
-- SKILLRM_BASE_URLS: <comma-separated OpenAI-compatible /v1 endpoint URLs>
-- SKILLRM_WORKERS: <optional worker count; leave unset unless needed>
-
-Please validate data paths and endpoints, run the rebuttal experiments,
-resume automatically if partial outputs already exist, generate the rebuttal
-summary, and tell me exactly which result files to send back. Do not commit or
-push raw outputs, logs, endpoints, API keys, benchmark examples, or model
-predictions.
+According to https://github.com/Vito-Chant/Skill-RM/blob/rebuttal-analysis/docs/codex_rebuttal_experiment_plan.md,
+run the rebuttal experiments. The Qwen3.5-27B vLLM server URLs are:
+ip1:port1, ip1:port2, ...
 ```
 
-## Human Setup
+The endpoints may be bare `ip:port` values. The launcher normalizes them to
+OpenAI-compatible `/v1` base URLs. Do not ask the human for a data path unless
+the pinned public OpenRS files cannot be downloaded.
 
-The human coauthor should do only these steps:
+## Scientific Context and Boundary
 
-1. Clone or update the fork branch:
+The paper's main standard-input comparison is Qwen3.5-27B direct judging versus
+`skill_fair` on RewardBench2, RM-Bench, and JudgeBench. Reviewers requested a
+small sensitivity check in which only 50% of the reusable guidance resources
+are available, plus compute and orchestration statistics.
+
+The paper already contains the relevant matched controls: `fair_flat_prompt`
+flattens the complete skill document and fair resources into the prompt, while
+`tool_only` exposes Python without skill resources. Do not rerun those controls.
+Do not interpret the new analysis as isolating every component of Skill-RM.
+
+Run exactly these 12 jobs:
+
+1. `baseline` on RewardBench2, RM-Bench, and JudgeBench.
+2. `skill_fair` on the same three benchmarks.
+3. `subset_a` on the same three benchmarks.
+4. `subset_b` on the same three benchmarks.
+
+Do not run `skill_operational`, the original ablations, extra resource seeds,
+extra backbones, Best-of-N, IF-RewardBench, or IF-RL. The IF-RL result in the
+paper is a single training run; this workflow must not invent multi-seed or
+confidence-interval claims for it.
+
+The two seed-0 subsets are complementary over four optional guidance entries:
+
+- Subset A: `rubric.generic_pairwise`, `bias_control`.
+- Subset B: `principle.generic`, `aggregation.generic`.
+
+`SKILL.md`, `output_format`, `final_answer`, and `python_sandbox` stay fixed so
+the test measures missing reusable guidance rather than parser or runtime-tool
+availability.
+
+## Bootstrap From an Empty Workspace
+
+Work in a persistent writable directory. If the repository is absent:
 
 ```bash
-git clone -b rebuttal-analysis https://github.com/Vito-Chant/Skill-RM.git
+git clone --branch rebuttal-analysis --single-branch \
+  https://github.com/Vito-Chant/Skill-RM.git
 cd Skill-RM
 ```
 
-2. Install the project environment:
+If it already exists, verify the remote and update without rewriting local
+outputs:
 
 ```bash
-python -m venv .venv
+cd Skill-RM
+git switch rebuttal-analysis
+git pull --ff-only
+```
+
+Record `git rev-parse HEAD` in the final report. Create the environment:
+
+```bash
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
+python -m pip install -e .
 ```
 
-3. Start enough OpenAI-compatible judge-model servers, for example vLLM, and
-   provide Codex with:
+Do not edit scientific configs, skills, prompts, benchmark data, seeds, or
+metrics to accommodate a local failure. Operational fixes may be made only if
+strictly necessary; report their diff and never push them without author
+approval.
 
-```text
-MODEL_KEY=qwen35_27b
-SKILLRM_DATA_ROOT=/abs/path/to/openrs_data
-SKILLRM_BASE_URLS=http://host1:8000/v1,http://host2:8000/v1
-```
+## Launch and Monitor
 
-Do not paste private API keys or internal credentials into GitHub issues,
-commits, or public logs.
-
-## Required Experiment Scope
-
-Assume prior outputs are unavailable. Run the following in order:
-
-1. Main reward-judging matrix:
-   `baseline`, `skill_fair`, and `skill_operational` on RewardBench2,
-   JudgeBench, and RM-Bench.
-2. Resource-use ablations:
-   `fair_flat_prompt`, `flat_prompt`, and `tool_only` on the same three
-   benchmarks.
-3. Reviewer-requested resource sensitivity check:
-   two complementary 50% resource-subset ablations for `skill_fair`.
-4. Rebuttal summary tables and JSON.
-
-Do not run IF-RL, additional model sizes, or multi-seed experiments unless the
-human explicitly asks. Those are lower priority for the rebuttal.
-
-## One-Command Execution
-
-Codex should set the environment and run:
+Set the endpoint string exactly as supplied by the human, then run:
 
 ```bash
-export SKILLRM_DATA_ROOT="/abs/path/to/openrs_data"
-export SKILLRM_BASE_URLS="http://host1:8000/v1,http://host2:8000/v1"
-# Optional:
+export SKILLRM_BASE_URLS="ip1:port1,ip1:port2,..."
+# Optional only when the server owner supplied a specific safe concurrency:
 # export SKILLRM_WORKERS=80
 
-bash scripts/run_rebuttal_experiments.sh qwen35_27b
+bash scripts/run_minimal_rebuttal_experiments.sh qwen35_27b
 ```
 
-The script validates data and endpoints, runs all required experiments, and
-writes:
+The launcher automatically:
+
+- normalizes endpoint URLs without printing them;
+- downloads and validates four OpenRS files pinned to commit
+  `4c7f22b570753630e91d8450205d33f1580a00df` when no data root is supplied;
+- validates `/models`, chat completion, and required tool calling;
+- audits the `skill_fair` manifest boundary;
+- runs only the 12 required jobs with resume enabled;
+- accumulates all multi-step and nested-call token usage and wall-clock time;
+- computes paired cluster bootstrap intervals, orchestration statistics,
+  baseline/Skill-RM flips, trace provenance checks, and 30 blinded trace samples;
+- validates the 12 inference outputs and prepares the blinded model-audit input.
+
+Keep the command running until completion. If the Codex terminal cannot remain
+attached, run the same command in `tmux` and poll its log. Rerunning the exact
+command resumes completed outputs. If an endpoint check fails, identify the
+failed endpoint by its reported index, remove only that endpoint from the
+environment value, and rerun.
+
+Expected roots:
 
 ```text
-outputs/paper_main/qwen35_27b
-outputs/ablations/qwen35_27b
-outputs/resource_subset_50/qwen35_27b
-outputs/rebuttal_stats/qwen35_27b
-outputs/rebuttal_logs/qwen35_27b
+outputs/rebuttal_minimal/qwen35_27b/main
+outputs/rebuttal_minimal/qwen35_27b/resource_subset_50
+outputs/rebuttal_minimal/qwen35_27b/stats
+outputs/rebuttal_minimal/qwen35_27b/delivery
 ```
 
-All underlying runners use resume-friendly configs. If a job is interrupted,
-rerun the same command.
+## Complete the Blinded Model Audit
 
-## Partial Execution
+The launcher intentionally stops before final packaging because the active
+Codex 5.6 sol session must perform the requested model-based trace audit. This
+does not use the Qwen vLLM endpoints and does not add an experiment job.
 
-If the human says main outputs already exist and only the reviewer-requested
-resource subset is needed:
-
-```bash
-RUN_MAIN=0 RUN_ABLATIONS=0 RUN_RESOURCE_SUBSET=1 \
-bash scripts/run_rebuttal_experiments.sh qwen35_27b
-```
-
-If time is tight and original ablation outputs are not needed:
-
-```bash
-RUN_ABLATIONS=0 bash scripts/run_rebuttal_experiments.sh qwen35_27b
-```
-
-If Codex only needs to regenerate tables from existing outputs:
-
-```bash
-RUN_MAIN=0 RUN_ABLATIONS=0 RUN_RESOURCE_SUBSET=0 RUN_SUMMARY=1 \
-bash scripts/run_rebuttal_experiments.sh qwen35_27b
-```
-
-## Manual Recovery Commands
-
-Use these only if the one-command script fails and the failure is localized.
-
-```bash
-bash scripts/run_release_model.sh \
-  qwen35_27b \
-  outputs/paper_main/qwen35_27b
-
-bash scripts/run_ablation_model.sh \
-  qwen35_27b \
-  outputs/ablations/qwen35_27b
-
-bash scripts/run_resource_subset_ablation.sh \
-  qwen35_27b \
-  outputs/resource_subset_50/qwen35_27b
-
-python scripts/summarize_rebuttal_stats.py \
-  --main-root outputs/paper_main/qwen35_27b \
-  --ablation-root outputs/ablations/qwen35_27b \
-  --resource-subset-root outputs/resource_subset_50/qwen35_27b \
-  --out-dir outputs/rebuttal_stats/qwen35_27b
-```
-
-## What To Report Back
-
-At the end, Codex should tell the human to send these files privately:
+First read:
 
 ```text
-outputs/rebuttal_stats/qwen35_27b/rebuttal_stats.md
-outputs/rebuttal_stats/qwen35_27b/rebuttal_stats.json
-outputs/paper_main/qwen35_27b/summary_official_acc.md
+outputs/rebuttal_minimal/qwen35_27b/stats/trace_model_audit_instructions.md
+outputs/rebuttal_minimal/qwen35_27b/stats/trace_audit_samples.jsonl
 ```
 
-Also report:
+Do **not** open `trace_audit_key.json` yet. Audit all 30 rows from only the
+blinded fields and write exactly one JSON object per row to:
 
 ```text
-outputs/resource_subset_50/qwen35_27b/subset_a/*/metrics.json
-outputs/resource_subset_50/qwen35_27b/subset_b/*/metrics.json
+outputs/rebuttal_minimal/qwen35_27b/stats/trace_model_audit_results.jsonl
 ```
 
-Do not commit raw `outputs/`, `predictions.jsonl`, `traces.jsonl`, endpoint
-URLs, API keys, or internal logs. If the author needs detailed error analysis,
-send raw prediction/trace files only through an approved private channel.
+The automatic analysis records an input SHA256. On a resumed run it preserves
+an existing model audit only when the 30-row input is byte-identical; otherwise
+stale model-audit and qualitative files are removed and must be regenerated.
 
-## Final Codex Response Format
+Validate and summarize the frozen audit before unblinding it:
 
-When finished, Codex should report:
+```bash
+python scripts/summarize_trace_model_audit.py \
+  --samples outputs/rebuttal_minimal/qwen35_27b/stats/trace_audit_samples.jsonl \
+  --results outputs/rebuttal_minimal/qwen35_27b/stats/trace_model_audit_results.jsonl \
+  --out-dir outputs/rebuttal_minimal/qwen35_27b/stats \
+  --expected-count 30
+```
+
+Only after that command passes may Codex read `trace_audit_key.json` to identify
+improved and regressed cases. Write
+`outputs/rebuttal_minimal/qwen35_27b/stats/qualitative_cases.md` with at most one
+improved and one regressed case per benchmark, chosen only from the 30 sampled
+audit IDs. For each case, give the audit ID, the observed judging/resource-use
+pattern, and the likely error or improvement mechanism. Do not reproduce full
+prompts or candidate responses, and do not present this as formal annotation or
+human evaluation. Then create the final redacted archives:
+
+```bash
+python scripts/package_minimal_rebuttal_results.py \
+  --main-root outputs/rebuttal_minimal/qwen35_27b/main \
+  --resource-subset-root outputs/rebuttal_minimal/qwen35_27b/resource_subset_50 \
+  --stats-root outputs/rebuttal_minimal/qwen35_27b/stats \
+  --out-dir outputs/rebuttal_minimal/qwen35_27b/delivery \
+  --model-key qwen35_27b
+```
+
+## Completion Criteria
+
+Do not report success merely because the shell command exited. Success requires:
+
+- all 12 expected run directories;
+- unique prediction counts matching every `dataset_summary.json`;
+- no unresolved request errors;
+- non-missing vLLM usage for every successful call, a primary benchmark metric,
+  and accumulated wall-clock metadata for every run;
+- `rebuttal_stats.md`, `rebuttal_stats.json`, and the fair-resource audit;
+- exactly 30 validated rows in `trace_model_audit_results.jsonl` plus its
+  JSON/Markdown summary;
+- `qualitative_cases.md` with the bounded improved/regressed case analysis;
+- both delivery archives and `SHA256SUMS`.
+
+The trace audit hides gold labels, paired outcomes, and sampling categories,
+but resource/tool use remains visible; it is therefore not method-blinded and
+not a human evaluation. The paired bootstrap is over fixed benchmark outputs
+and is not an IF-RL multi-seed result.
+
+## Final Handoff
+
+Read `outputs/rebuttal_minimal/qwen35_27b/delivery/delivery_manifest.json` and
+tell the human to send only these two files privately to the paper author:
+
+```text
+skillrm_rebuttal_summary_qwen35_27b.tar.gz
+skillrm_rebuttal_analysis_qwen35_27b.tar.gz
+```
+
+Keep `SHA256SUMS` locally and include both digest values in the final Codex
+message so the paper author can verify the transfer without a third attachment.
+
+Never commit or push raw outputs, predictions, traces, benchmark examples,
+endpoint URLs, credentials, logs, or reviewer text. The analysis archive is
+for an approved private transfer only.
+
+Use this final response format:
 
 ```text
 Status: completed / partially completed / blocked
-Model key:
-Endpoint count:
-Commands run:
-Completed output roots:
-Summary files:
+Git commit:
+Model: Qwen3.5-27B
+Healthy endpoint count:
+Completed jobs: N/12
 Main metric table:
-50% subset metric table:
-Failures or retries:
-Files the human should send back:
+50% subset table including A/B mean and range:
+Token and wall-clock summary:
+Automatic trace-audit summary:
+Outcome-blinded Codex model-audit summary:
+Delivery files with sizes and SHA256:
+Failures/retries or local operational changes:
+Minimum human action, if blocked:
 ```
 
-If blocked, include the exact failing command, the last 50 log lines, and the
-minimum human action needed.
-
+If blocked, include the exact failing command and a redacted error excerpt. Do
+not include endpoint values or benchmark rows in the response.

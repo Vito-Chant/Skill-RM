@@ -35,8 +35,22 @@ case "$model_key" in
     ;;
 esac
 
-settings=(baseline skill_fair skill_operational)
+read -r -a settings <<< "${SKILLRM_RELEASE_SETTINGS:-baseline skill_fair skill_operational}"
 benches=(rewardbench2 judgebench rmbench)
+
+if [[ ${#settings[@]} -eq 0 ]]; then
+  echo "SKILLRM_RELEASE_SETTINGS selected no settings." >&2
+  exit 2
+fi
+for setting in "${settings[@]}"; do
+  case "$setting" in
+    baseline|skill_fair|skill_operational) ;;
+    *)
+      echo "unknown release setting: ${setting}" >&2
+      exit 2
+      ;;
+  esac
+done
 
 mkdir -p "${run_root}/logs"
 

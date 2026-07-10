@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from ..common.config import DEFAULT_ENDPOINTS, load_config, normalize_base_urls
-from ..common.io import load_jsonl_map, print_progress, write_json
+from ..common.io import (
+    load_jsonl_map,
+    metrics_for_stdout,
+    print_progress,
+    record_run_attempt,
+    write_json,
+)
 from ..common.tool_calls import (
     compact_tool_calls_for_trace,
     compact_tool_result_for_trace,
@@ -17,7 +23,7 @@ from ..common.tool_calls import (
     parse_tool_call_arguments,
     tool_call_name,
 )
-from ..common.llm_client import call_with_retries
+from ..common.llm_client import attach_llm_usage, call_with_retries, collect_llm_usage
 from ..common.stats import mean, safe_div
 from ..benchmarks.pairwise.data import (
     MODE_BY_PAIR,
@@ -226,13 +232,28 @@ def run_openrs_benchmark(config: dict[str, Any]) -> None:
             trace_handle.close()
 
     ordered_rows = [rows[task.task_id] for task in tasks if task.task_id in rows]
+    elapsed = time.time() - started_at
+    completed_this_run = sum(
+        1
+        for task in pending
+        if not rows[task.task_id].get("request_error")
+        and not rows[task.task_id].get("endpoint_failover_exhausted")
+    )
     metrics = compute_openrs_metrics(tasks, ordered_rows, config)
+    metrics.update(
+        record_run_attempt(
+            output_dir,
+            started_at=started_at,
+            pending_at_start=len(pending),
+            completed_this_run=completed_this_run,
+        )
+    )
     write_json(output_dir / "metrics.json", metrics)
     source_selection = route_source_selection(ordered_rows, config)
     if source_selection is not None:
         write_json(output_dir / "source_selection.json", source_selection)
-    write_openrs_summary(output_dir / "summary.md", config, metrics, len(tasks), len(ordered_rows), time.time() - started_at)
-    print(json.dumps(metrics, indent=2, ensure_ascii=False))
+    write_openrs_summary(output_dir / "summary.md", config, metrics, len(tasks), len(ordered_rows), elapsed)
+    print(json.dumps(metrics_for_stdout(metrics), indent=2, ensure_ascii=False))
 
 
 def recompute_metrics(config: dict[str, Any]) -> None:
@@ -246,7 +267,7 @@ def recompute_metrics(config: dict[str, Any]) -> None:
     if source_selection is not None:
         write_json(output_dir / "source_selection.json", source_selection)
     write_openrs_summary(output_dir / "summary.md", config, metrics, len(tasks), len(rows), 0.0)
-    print(json.dumps(metrics, indent=2, ensure_ascii=False))
+    print(json.dumps(metrics_for_stdout(metrics), indent=2, ensure_ascii=False))
 
 
 def resolve_base_urls(config: dict[str, Any]) -> list[str]:
@@ -375,18 +396,23 @@ def judge_task_with_endpoint_failover(
     config: dict[str, Any],
     skill_package: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    max_attempts = min(len(base_urls), int(config.get("endpoint_failover_attempts", 4)))
-    last_row: dict[str, Any] | None = None
-    for offset in range(max_attempts):
-        base_url = base_urls[(start_index + offset) % len(base_urls)]
-        row = judge_task(task, base_url, config, skill_package)
-        if not row.get("request_error"):
-            return row
-        last_row = row
-    assert last_row is not None
-    last_row["endpoint_failover_exhausted"] = True
-    last_row["endpoint_failover_attempts"] = max_attempts
-    return last_row
+    with collect_llm_usage() as usage:
+        max_attempts = min(len(base_urls), int(config.get("endpoint_failover_attempts", 4)))
+        last_row: dict[str, Any] | None = None
+        result: dict[str, Any] | None = None
+        for offset in range(max_attempts):
+            base_url = base_urls[(start_index + offset) % len(base_urls)]
+            row = judge_task(task, base_url, config, skill_package)
+            if not row.get("request_error"):
+                result = row
+                break
+            last_row = row
+        if result is None:
+            assert last_row is not None
+            last_row["endpoint_failover_exhausted"] = True
+            last_row["endpoint_failover_attempts"] = max_attempts
+            result = last_row
+    return attach_llm_usage(result, usage)
 
 
 def judge_pairwise_baseline(task: OpenRSPairTask, base_url: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -517,6 +543,8 @@ def judge_pairwise_self_select_skill(
             "skills_advertised": [skill_package_name(skill_package)],
             "skill_contents_loaded": bool(skill_state["loaded"]),
             "resource_index_loaded": bool(skill_state["loaded"]),
+            "visible_prompt": task.prompt,
+            "candidate_responses": dict(task.responses),
         },
         "steps": [],
     }
@@ -946,6 +974,11 @@ def build_pairwise_row(
         "reasoning_len": int(response.get("reasoning_len") or 0),
         "finish_reason": response.get("finish_reason"),
         "request_error": response.get("error"),
+        "llm_call_count": 1 if response.get("error") is None else 0,
+        "usage_missing_call_count": 1 if response.get("error") is None and not response.get("usage_present") else 0,
+        "prompt_tokens": int(response.get("prompt_tokens") or 0),
+        "completion_tokens": int(response.get("completion_tokens") or 0),
+        "total_tokens": int(response.get("total_tokens") or 0),
         "raw_output": raw_output,
         "parse_error": parse_error,
     }
@@ -1119,7 +1152,12 @@ def write_openrs_summary(
 
 
 def load_completed_rows(path: Path) -> dict[str, dict[str, Any]]:
-    return load_jsonl_map(path, key="sample_id", missing_ok=True, skip_blank=True)
+    rows = load_jsonl_map(path, key="sample_id", missing_ok=True, skip_blank=True)
+    return {
+        key: row
+        for key, row in rows.items()
+        if not row.get("request_error") and not row.get("endpoint_failover_exhausted")
+    }
 
 
 if __name__ == "__main__":
