@@ -4,6 +4,11 @@ This branch contains lightweight helper scripts for the Skill-RM rebuttal.
 It is intended to summarize existing experiment outputs without rerunning
 model inference or uploading raw benchmark/model-output traces.
 
+For company-side Codex execution, start from
+`docs/codex_rebuttal_experiment_plan.md`. That document contains the handoff
+prompt, one-command experiment launcher, recovery commands, and the list of
+files to send back.
+
 ## What To Run
 
 From the repository root, after existing main and ablation runs are available:
